@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:geocoding/geocoding.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+
+import '../models/location_model.dart';
+import '../providers/location_provider.dart';
 import '../services/weather_service.dart';
+import '../widgets/editorial_loading.dart';
 
 class ObserveScreen extends StatefulWidget {
   const ObserveScreen({super.key});
@@ -13,76 +17,107 @@ class ObserveScreen extends StatefulWidget {
 
 class _ObserveScreenState extends State<ObserveScreen> {
   final WeatherService _weatherService = WeatherService();
-  
+
   bool _isLoading = true;
   String _locationName = 'Detecting...';
   String _errorMsg = '';
-  
+
   Map<String, dynamic>? _weatherData;
+  LocationModel? _lastKnownLocation;
 
   @override
   void initState() {
     super.initState();
-    _fetchWeatherData();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _fetchWeatherData();
+    });
   }
 
   Future<void> _fetchWeatherData() async {
+    final locationProvider = context.read<LocationProvider>();
+    final targetLocation = locationProvider.selectedLocation;
+
     try {
       setState(() {
         _isLoading = true;
         _errorMsg = '';
       });
 
-      // Request location permissions
-      bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      final useDeviceLocation =
+          targetLocation == null ||
+          targetLocation.name == WeatherService.currentLocationName;
+      final resolvedLocation = useDeviceLocation
+          ? await _getDeviceLocationOrDefault()
+          : targetLocation;
+      _locationName = resolvedLocation.name;
+      _lastKnownLocation = targetLocation ?? resolvedLocation;
+
+      _weatherData = await _weatherService.getWeather(
+        resolvedLocation.latitude,
+        resolvedLocation.longitude,
+      );
+    } catch (_) {
+      _errorMsg =
+          'Unable to load weather. Check your connection and try again.';
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  Future<LocationModel> _getDeviceLocationOrDefault() async {
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled) {
-        throw Exception('Location services are disabled.');
+        return await _weatherService.locationFromIp() ??
+            WeatherService.defaultLocation;
       }
 
-      LocationPermission permission = await Geolocator.checkPermission();
+      var permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) {
         permission = await Geolocator.requestPermission();
-        if (permission == LocationPermission.denied) {
-          throw Exception('Location permissions are denied');
-        }
-      }
-      
-      if (permission == LocationPermission.deniedForever) {
-        throw Exception('Location permissions are permanently denied');
-      } 
-
-      // Get location
-      Position position = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.high
-      );
-
-      // Get city name
-      List<Placemark> placemarks = await placemarkFromCoordinates(
-        position.latitude,
-        position.longitude,
-      );
-      
-      if (placemarks.isNotEmpty) {
-        final place = placemarks.first;
-        _locationName = '${place.locality}, ${place.country}';
       }
 
-      // Fetch weather
-      _weatherData = await _weatherService.getWeather(position.latitude, position.longitude);
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        return await _weatherService.locationFromIp() ??
+            WeatherService.defaultLocation;
+      }
 
-    } catch (e) {
-      _errorMsg = e.toString();
-    } finally {
-      setState(() {
-        _isLoading = false;
-      });
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+        ),
+      ).timeout(const Duration(seconds: 8));
+
+      return _weatherService.locationFromCoordinates(
+        latitude: position.latitude,
+        longitude: position.longitude,
+      );
+    } catch (_) {
+      return await _weatherService.locationFromIp() ??
+          WeatherService.defaultLocation;
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final locationProvider = context.watch<LocationProvider>();
+    if (locationProvider.selectedLocation != null &&
+        locationProvider.selectedLocation != _lastKnownLocation &&
+        !_isLoading) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _fetchWeatherData();
+      });
+    }
+
+    final colorScheme = Theme.of(context).colorScheme;
+
     if (_isLoading) {
-      return const Center(child: CircularProgressIndicator(color: Colors.black));
+      return const EditorialLoading(label: 'Resolving current weather');
     }
 
     if (_errorMsg.isNotEmpty) {
@@ -90,11 +125,17 @@ class _ObserveScreenState extends State<ObserveScreen> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Text('Error: $_errorMsg', style: const TextStyle(color: Colors.red)),
+            Text(
+              'Error: $_errorMsg',
+              style: const TextStyle(color: Colors.red),
+            ),
             const SizedBox(height: 16),
             OutlinedButton(
               onPressed: _fetchWeatherData,
-              child: const Text('Retry'),
+              child: Text(
+                'Retry',
+                style: TextStyle(color: colorScheme.primary),
+              ),
             ),
           ],
         ),
@@ -105,224 +146,56 @@ class _ObserveScreenState extends State<ObserveScreen> {
       return const Center(child: Text('No data available'));
     }
 
-    final current = _weatherData!['current'];
-    final temp = current['temperature_2m'].round();
-    final feelsLike = current['apparent_temperature'].round();
-    final humidity = current['relative_humidity_2m'];
+    final current = _weatherData!['current'] as Map<String, dynamic>;
+    final temp = (current['temperature_2m'] as num).round();
+    final feelsLike = (current['apparent_temperature'] as num).round();
+    final humidity = (current['relative_humidity_2m'] as num).round();
     final windSpeed = current['wind_speed_10m'];
-    final weatherCode = current['weather_code'];
-    
+    final weatherCode = current['weather_code'] as int;
+    final meta = _weatherData!['_meta'] as Map<String, dynamic>? ?? {};
+    final isCached = meta['cached'] == true;
+
     final weatherDesc = _weatherService.getWeatherDescription(weatherCode);
     final weatherIcon = _weatherService.getWeatherIcon(weatherCode);
-    
     final timeString = DateFormat('HH:mm z').format(DateTime.now());
 
     return RefreshIndicator(
       onRefresh: _fetchWeatherData,
-      color: Colors.black,
-      child: ListView(
-        padding: const EdgeInsets.symmetric(horizontal: 32.0, vertical: 24.0),
-        children: [
-          // Location & Meta - Asymmetrical Header
-          Container(
-            decoration: const BoxDecoration(
-              border: Border(bottom: BorderSide(color: Colors.black, width: 0.5)),
-            ),
-            padding: const EdgeInsets.only(bottom: 16),
-            margin: const EdgeInsets.bottom(64),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('CURRENT LOCATION', style: Theme.of(context).textTheme.labelSmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
-                      const SizedBox(height: 4),
-                      Text(_locationName, style: Theme.of(context).textTheme.displaySmall),
-                    ],
-                  ),
-                ),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Text('OBSERVED AT', style: Theme.of(context).textTheme.labelSmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
-                    Text(timeString, style: Theme.of(context).textTheme.displaySmall),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          
-          const SizedBox(height: 64),
+      color: colorScheme.primary,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 560;
+          final pagePadding = compact ? 18.0 : 24.0;
 
-          // Hero Observation
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          return ListView(
+            padding: EdgeInsets.symmetric(
+              horizontal: pagePadding,
+              vertical: 24,
+            ),
             children: [
-              Expanded(
-                flex: 2,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('$temp', style: Theme.of(context).textTheme.displayLarge),
-                        Padding(
-                          padding: const EdgeInsets.only(top: 8.0),
-                          child: Text('°', style: Theme.of(context).textTheme.displayMedium),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 32),
-                    Text(weatherDesc, style: Theme.of(context).textTheme.displayMedium),
-                  ],
-                ),
+              _ObservationHeader(
+                compact: compact,
+                locationName: _locationName,
+                observedAt: timeString,
+                isCached: isCached,
               ),
-              Expanded(
-                flex: 1,
-                child: Container(
-                  padding: const EdgeInsets.only(left: 16),
-                  decoration: const BoxDecoration(
-                    border: Border(left: BorderSide(color: Colors.black, width: 0.5)),
-                  ),
-                  child: Align(
-                    alignment: Alignment.topRight,
-                    child: Icon(
-                      _getIconData(weatherIcon),
-                      size: 100,
-                      color: Colors.black.withOpacity(0.9),
-                    ),
-                  ),
-                ),
+              SizedBox(height: compact ? 24 : 40),
+              _ObservationHero(
+                compact: compact,
+                temp: temp,
+                weatherDesc: weatherDesc,
+                icon: _getIconData(weatherIcon),
+              ),
+              SizedBox(height: compact ? 36 : 48),
+              _MetricGrid(
+                compact: compact,
+                feelsLike: feelsLike,
+                humidity: humidity,
+                windSpeed: windSpeed,
               ),
             ],
-          ),
-
-          const SizedBox(height: 64),
-
-          // Data Grid
-          Container(
-            decoration: const BoxDecoration(
-              border: Border(
-                top: BorderSide(color: Colors.black, width: 0.5),
-                bottom: BorderSide(color: Colors.black, width: 0.5),
-              ),
-            ),
-            child: IntrinsicHeight(
-              child: Row(
-                children: [
-                  // Feels Like
-                  Expanded(
-                    child: Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: const BoxDecoration(
-                        border: Border(right: BorderSide(color: Colors.black, width: 0.5)),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text('FEELS LIKE', style: Theme.of(context).textTheme.labelSmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
-                          const SizedBox(height: 16),
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.baseline,
-                            textBaseline: TextBaseline.alphabetic,
-                            children: [
-                              Text('$feelsLike', style: Theme.of(context).textTheme.bodyLarge),
-                              const SizedBox(width: 4),
-                              Text('°C', style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  // Humidity
-                  Expanded(
-                    child: Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: const BoxDecoration(
-                        border: Border(right: BorderSide(color: Colors.black, width: 0.5)),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text('HUMIDITY', style: Theme.of(context).textTheme.labelSmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
-                              Icon(Icons.water_drop, size: 16, color: Theme.of(context).colorScheme.onSurfaceVariant),
-                            ],
-                          ),
-                          const SizedBox(height: 16),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.baseline,
-                                textBaseline: TextBaseline.alphabetic,
-                                children: [
-                                  Text('$humidity', style: Theme.of(context).textTheme.bodyLarge),
-                                  const SizedBox(width: 4),
-                                  Text('%', style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
-                                ],
-                              ),
-                              const SizedBox(height: 8),
-                              LinearProgressIndicator(
-                                value: humidity / 100,
-                                backgroundColor: Theme.of(context).colorScheme.outlineVariant,
-                                valueColor: const AlwaysStoppedAnimation<Color>(Colors.black),
-                                minHeight: 1.5,
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  // Wind
-                  Expanded(
-                    child: Container(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text('WIND', style: Theme.of(context).textTheme.labelSmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
-                              Icon(Icons.air, size: 16, color: Theme.of(context).colorScheme.onSurfaceVariant),
-                            ],
-                          ),
-                          const SizedBox(height: 16),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.baseline,
-                                textBaseline: TextBaseline.alphabetic,
-                                children: [
-                                  Text('$windSpeed', style: Theme.of(context).textTheme.bodyLarge),
-                                  const SizedBox(width: 4),
-                                  Text('km/h', style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
+          );
+        },
       ),
     );
   }
@@ -345,5 +218,433 @@ class _ObserveScreenState extends State<ObserveScreen> {
       default:
         return Icons.cloud;
     }
+  }
+}
+
+class _ObservationHeader extends StatelessWidget {
+  const _ObservationHeader({
+    required this.compact,
+    required this.locationName,
+    required this.observedAt,
+    required this.isCached,
+  });
+
+  final bool compact;
+  final String locationName;
+  final String observedAt;
+  final bool isCached;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return Container(
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(color: colorScheme.primary, width: 0.5),
+        ),
+      ),
+      padding: const EdgeInsets.only(bottom: 16),
+      margin: EdgeInsets.only(bottom: compact ? 28 : 40),
+      child: compact
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _HeaderLocation(locationName: locationName, isCached: isCached),
+                const SizedBox(height: 16),
+                _ObservedAt(timeString: observedAt, alignEnd: false),
+              ],
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: _HeaderLocation(
+                    locationName: locationName,
+                    isCached: isCached,
+                  ),
+                ),
+                _ObservedAt(timeString: observedAt),
+              ],
+            ),
+    );
+  }
+}
+
+class _HeaderLocation extends StatelessWidget {
+  const _HeaderLocation({required this.locationName, required this.isCached});
+
+  final String locationName;
+  final bool isCached;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 10,
+          runSpacing: 4,
+          children: [
+            Text(
+              'CURRENT LOCATION',
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+            if (isCached)
+              Text(
+                'CACHED',
+                style: Theme.of(
+                  context,
+                ).textTheme.labelSmall?.copyWith(color: colorScheme.secondary),
+              ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(locationName, style: Theme.of(context).textTheme.displaySmall),
+      ],
+    );
+  }
+}
+
+class _ObservedAt extends StatelessWidget {
+  const _ObservedAt({required this.timeString, this.alignEnd = true});
+
+  final String timeString;
+  final bool alignEnd;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return Column(
+      crossAxisAlignment: alignEnd
+          ? CrossAxisAlignment.end
+          : CrossAxisAlignment.start,
+      children: [
+        Text(
+          'OBSERVED AT',
+          style: Theme.of(
+            context,
+          ).textTheme.labelSmall?.copyWith(color: colorScheme.onSurfaceVariant),
+        ),
+        Text(timeString, style: Theme.of(context).textTheme.displaySmall),
+      ],
+    );
+  }
+}
+
+class _ObservationHero extends StatelessWidget {
+  const _ObservationHero({
+    required this.compact,
+    required this.temp,
+    required this.weatherDesc,
+    required this.icon,
+  });
+
+  final bool compact;
+  final int temp;
+  final String weatherDesc;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    if (compact) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '$temp',
+                        style: Theme.of(context).textTheme.displayLarge,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          '°',
+                          style: Theme.of(context).textTheme.displayMedium,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.only(left: 16),
+                decoration: BoxDecoration(
+                  border: Border(
+                    left: BorderSide(color: colorScheme.primary, width: 0.5),
+                  ),
+                ),
+                child: Icon(
+                  icon,
+                  size: 58,
+                  color: colorScheme.primary.withValues(alpha: 0.9),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              weatherDesc,
+              style: Theme.of(context).textTheme.displayMedium,
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          flex: compact ? 3 : 2,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '$temp',
+                      style: Theme.of(context).textTheme.displayLarge,
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        '°',
+                        style: Theme.of(context).textTheme.displayMedium,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              SizedBox(height: compact ? 20 : 32),
+              Text(
+                weatherDesc,
+                style: Theme.of(context).textTheme.displayMedium,
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: Container(
+            padding: const EdgeInsets.only(left: 16),
+            decoration: BoxDecoration(
+              border: Border(
+                left: BorderSide(color: colorScheme.primary, width: 0.5),
+              ),
+            ),
+            child: Align(
+              alignment: Alignment.topRight,
+              child: Icon(
+                icon,
+                size: compact ? 58 : 84,
+                color: colorScheme.primary.withValues(alpha: 0.9),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _MetricGrid extends StatelessWidget {
+  const _MetricGrid({
+    required this.compact,
+    required this.feelsLike,
+    required this.humidity,
+    required this.windSpeed,
+  });
+
+  final bool compact;
+  final int feelsLike;
+  final int humidity;
+  final dynamic windSpeed;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    if (compact) {
+      return Column(
+        children: [
+          _MetricTile(
+            label: 'FEELS LIKE',
+            value: '$feelsLike',
+            unit: '°C',
+            showRightBorder: false,
+          ),
+          _MetricTile(
+            label: 'HUMIDITY',
+            value: '$humidity',
+            unit: '%',
+            icon: Icons.water_drop,
+            progress: humidity / 100,
+            showRightBorder: false,
+          ),
+          _MetricTile(
+            label: 'WIND',
+            value: '$windSpeed',
+            unit: 'km/h',
+            icon: Icons.air,
+            showRightBorder: false,
+          ),
+        ],
+      );
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        border: Border(
+          top: BorderSide(color: colorScheme.primary, width: 0.5),
+          bottom: BorderSide(color: colorScheme.primary, width: 0.5),
+        ),
+      ),
+      child: IntrinsicHeight(
+        child: Row(
+          children: [
+            Expanded(
+              child: _MetricTile(
+                label: 'FEELS LIKE',
+                value: '$feelsLike',
+                unit: '°C',
+              ),
+            ),
+            Expanded(
+              child: _MetricTile(
+                label: 'HUMIDITY',
+                value: '$humidity',
+                unit: '%',
+                icon: Icons.water_drop,
+                progress: humidity / 100,
+              ),
+            ),
+            Expanded(
+              child: _MetricTile(
+                label: 'WIND',
+                value: '$windSpeed',
+                unit: 'km/h',
+                icon: Icons.air,
+                showRightBorder: false,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MetricTile extends StatelessWidget {
+  const _MetricTile({
+    required this.label,
+    required this.value,
+    required this.unit,
+    this.icon,
+    this.progress,
+    this.showRightBorder = true,
+  });
+
+  final String label;
+  final String value;
+  final String unit;
+  final IconData? icon;
+  final double? progress;
+  final bool showRightBorder;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        border: Border(
+          right: showRightBorder
+              ? BorderSide(color: colorScheme.primary, width: 0.5)
+              : BorderSide.none,
+          top: showRightBorder
+              ? BorderSide.none
+              : BorderSide(color: colorScheme.primary, width: 0.5),
+          bottom: showRightBorder
+              ? BorderSide.none
+              : BorderSide(color: colorScheme.primary, width: 0.5),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              if (icon != null)
+                Icon(icon, size: 16, color: colorScheme.onSurfaceVariant),
+            ],
+          ),
+          const SizedBox(height: 16),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text(value, style: Theme.of(context).textTheme.bodyLarge),
+                const SizedBox(width: 4),
+                Text(
+                  unit,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (progress != null) ...[
+            const SizedBox(height: 8),
+            LinearProgressIndicator(
+              value: progress!.clamp(0, 1),
+              backgroundColor: colorScheme.outlineVariant,
+              valueColor: AlwaysStoppedAnimation<Color>(colorScheme.primary),
+              minHeight: 1.5,
+            ),
+          ],
+        ],
+      ),
+    );
   }
 }

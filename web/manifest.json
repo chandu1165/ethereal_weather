@@ -1,11 +1,11 @@
 {
-    "name": "zenith_weather",
-    "short_name": "zenith_weather",
+    "name": "Ethereal Weather",
+    "short_name": "Ethereal",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#FFFFFF",
+    "theme_color": "#000000",
+    "description": "Weather report system with current conditions, forecasts, and saved locations.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

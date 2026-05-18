@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.zenith" "\0"
-            VALUE "FileDescription", "zenith_weather" "\0"
+            VALUE "CompanyName", "com.ethereal" "\0"
+            VALUE "FileDescription", "ethereal_weather" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "zenith_weather" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.zenith. All rights reserved." "\0"
-            VALUE "OriginalFilename", "zenith_weather.exe" "\0"
-            VALUE "ProductName", "zenith_weather" "\0"
+            VALUE "InternalName", "ethereal_weather" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 com.ethereal. All rights reserved." "\0"
+            VALUE "OriginalFilename", "ethereal_weather.exe" "\0"
+            VALUE "ProductName", "ethereal_weather" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

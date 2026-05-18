@@ -1,5 +1,5 @@
-name: zenith_weather
-description: "A new Flutter project."
+name: ethereal_weather
+description: "An editorial weather app with live conditions, forecasts, radar-style visualizations, and saved locations."
 publish_to: 'none'
 version: 0.1.0+1
 
@@ -13,6 +13,10 @@ dependencies:
   geolocator: ^14.0.2
   google_fonts: ^8.1.0
   http: ^1.6.0
+  intl: ^0.20.2
+  provider: ^6.1.5+1
+  shared_preferences: ^2.5.5
+  cupertino_icons: ^1.0.8
 
 dev_dependencies:
   flutter_test:

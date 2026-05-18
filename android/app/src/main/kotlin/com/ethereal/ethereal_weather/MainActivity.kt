@@ -1,4 +1,4 @@
-package com.zenith.zenith_weather
+package com.ethereal.ethereal_weather
 
 import io.flutter.embedding.android.FlutterActivity
 
